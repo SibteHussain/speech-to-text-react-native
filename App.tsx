@@ -1,3 +1,4 @@
+/*eslint-disable react-native/no-inline-styles*/
 import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
@@ -9,7 +10,7 @@ import {
   Alert,
   PermissionsAndroid,
   Platform,
-  ScrollView,
+  FlatList,
   Animated,
   Share,
   Vibration,
@@ -19,13 +20,26 @@ import { startSpeechToText } from 'react-native-voice-to-text';
 function App() {
   const isDarkMode = useColorScheme() === 'dark';
   const [isListening, setIsListening] = useState(false);
-  const [transcriptionHistory, setTranscriptionHistory] = useState([]);
+  type TranscriptionEntry = {
+    id: number;
+    text: string;
+    timestamp: Date;
+    sessionNumber: number;
+  };
+
+  const [transcriptionHistory, setTranscriptionHistory] = useState<
+    TranscriptionEntry[]
+  >([]);
   const [error, setError] = useState('');
   const [sessionCount, setSessionCount] = useState(0);
+  const [isCancelled, setIsCancelled] = useState(false);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(0)).current;
+  const listeningFadeAnim = useRef(new Animated.Value(0)).current;
+  const listeningSlideAnim = useRef(new Animated.Value(0)).current;
+  const flatListRef = useRef<FlatList>(null);
 
   const colors = {
     background: isDarkMode ? '#0f0f0f' : '#f8f9fa',
@@ -63,6 +77,41 @@ function App() {
     }
   }, [isListening, pulseAnim]);
 
+  useEffect(() => {
+    if (isListening) {
+      // Animate listening indicator in
+      listeningFadeAnim.setValue(0);
+      listeningSlideAnim.setValue(30);
+      Animated.parallel([
+        Animated.timing(listeningFadeAnim, {
+          toValue: 1,
+          duration: 300,
+          useNativeDriver: true,
+        }),
+        Animated.spring(listeningSlideAnim, {
+          toValue: 0,
+          tension: 100,
+          friction: 8,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    } else {
+      // Animate listening indicator out
+      Animated.parallel([
+        Animated.timing(listeningFadeAnim, {
+          toValue: 0,
+          duration: 200,
+          useNativeDriver: true,
+        }),
+        Animated.timing(listeningSlideAnim, {
+          toValue: -30,
+          duration: 200,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }
+  }, [isListening, listeningFadeAnim, listeningSlideAnim]);
+
   const animateNewEntry = () => {
     fadeAnim.setValue(0);
     slideAnim.setValue(30);
@@ -79,18 +128,25 @@ function App() {
         useNativeDriver: true,
       }),
     ]).start();
+
+    setTimeout(() => {
+      flatListRef.current?.scrollToOffset({ animated: true, offset: 0 });
+    }, 100);
   };
 
   // Safe vibration function
-  const safeVibrate = pattern => {
+  const safeVibrate = (pattern: number | number[]) => {
     try {
       if (Platform.OS === 'android') {
-        // Check if vibration is available
         Vibration.vibrate(pattern);
       }
-    } catch (error) {
+    } catch (vibrationError) {
       // Silently fail if vibration permission is not available
-      console.log('Vibration not available:', error.message);
+      const message =
+        vibrationError instanceof Error
+          ? vibrationError.message
+          : String(vibrationError);
+      console.log('Vibration not available:', message);
     }
   };
 
@@ -124,6 +180,14 @@ function App() {
       return;
     }
 
+    if (isListening) {
+      setIsCancelled(true);
+      setIsListening(false);
+      safeVibrate(100);
+      setError('Recording stopped.');
+      return;
+    }
+
     const hasPermission = await requestMicrophonePermission();
     if (!hasPermission) {
       Alert.alert(
@@ -135,10 +199,16 @@ function App() {
 
     try {
       setIsListening(true);
+      setIsCancelled(false);
       setError('');
       safeVibrate(50);
 
       const result = await startSpeechToText();
+
+      if (isCancelled) {
+        return;
+      }
+
       const transcribedText =
         typeof result === 'string' ? result : JSON.stringify(result);
 
@@ -155,7 +225,8 @@ function App() {
           if (
             recentEntry &&
             recentEntry.text === newEntry.text &&
-            newEntry.timestamp - recentEntry.timestamp < 2000
+            newEntry.timestamp.getTime() - recentEntry.timestamp.getTime() <
+              2000
           ) {
             return prevHistory;
           }
@@ -164,15 +235,23 @@ function App() {
         setSessionCount(prev => prev + 1);
         animateNewEntry();
         safeVibrate([50, 100, 50]);
+        setError('');
+      } else {
+        setError('No speech detected. Please try again.');
+        safeVibrate(200);
       }
     } catch (e) {
       console.error(e);
-      setError(
-        'Failed to start or process speech recognition. Please try again.',
-      );
-      safeVibrate(200);
+
+      if (!isCancelled) {
+        setError(
+          'Failed to start or process speech recognition. Please try again.',
+        );
+        safeVibrate(200);
+      }
     } finally {
       setIsListening(false);
+      setIsCancelled(false);
     }
   };
 
@@ -217,12 +296,12 @@ function App() {
         message: `Speech-to-Text Transcriptions:\n\n${content}`,
         title: 'Speech-to-Text History',
       });
-    } catch (error) {
-      console.error(error);
+    } catch (shareErr) {
+      console.error(shareErr);
     }
   };
 
-  const formatTime = date => {
+  const formatTime = (date: Date) => {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
@@ -232,6 +311,58 @@ function App() {
       0,
     );
   };
+
+  const renderHistoryItem = ({
+    item,
+    index,
+  }: {
+    item: TranscriptionEntry;
+    index: number;
+  }) => (
+    <Animated.View
+      style={[
+        styles.historyItem,
+        {
+          backgroundColor:
+            index === 0 ? colors.primary + '10' : colors.background,
+          opacity: index === 0 ? fadeAnim : 1,
+          transform: index === 0 ? [{ translateY: slideAnim }] : [],
+        },
+      ]}
+    >
+      <View style={styles.historyItemHeader}>
+        <View style={styles.sessionBadge}>
+          <Text style={[styles.sessionNumber, { color: colors.accent }]}>
+            #{item.sessionNumber}
+          </Text>
+        </View>
+        <Text style={[styles.timestamp, { color: colors.textMuted }]}>
+          {formatTime(item.timestamp)}
+        </Text>
+      </View>
+
+      <Text
+        style={[styles.historyText, { color: colors.text }]}
+        selectable={true}
+      >
+        {item.text}
+      </Text>
+    </Animated.View>
+  );
+
+  const renderEmptyState = () => (
+    <View style={styles.emptyState}>
+      <Text style={[styles.emptyStateText, { color: colors.textMuted }]}>
+        No transcriptions yet
+      </Text>
+      <Text style={[styles.emptyStateSubtext, { color: colors.textMuted }]}>
+        Tap the microphone button to start recording
+      </Text>
+    </View>
+  );
+
+  const keyExtractor = (item: TranscriptionEntry, index: number) =>
+    `${item.id}-${index}`;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -282,10 +413,9 @@ function App() {
               ]}
               onPress={handleStart}
               activeOpacity={0.8}
-              disabled={isListening}
             >
               <Text style={styles.micButtonText}>
-                {isListening ? '🔴 Listening...' : '🎤 Start Recording'}
+                {isListening ? '⏹️ Stop Recording' : '🎤 Start Recording'}
               </Text>
             </TouchableOpacity>
           </Animated.View>
@@ -333,14 +463,15 @@ function App() {
           </View>
         ) : null}
 
+        {/* Listening indicator - now always visible when listening */}
         {isListening && (
           <Animated.View
             style={[
               styles.listeningIndicator,
               {
                 backgroundColor: colors.primary + '20',
-                opacity: fadeAnim,
-                transform: [{ translateY: slideAnim }],
+                opacity: listeningFadeAnim,
+                transform: [{ translateY: listeningSlideAnim }],
               },
             ]}
           >
@@ -373,77 +504,28 @@ function App() {
             📝 Transcription History
           </Text>
 
-          <ScrollView
-            style={styles.historyScrollView}
-            showsVerticalScrollIndicator={true}
-            persistentScrollbar={true}
+          <FlatList
+            ref={flatListRef}
+            data={transcriptionHistory}
+            renderItem={renderHistoryItem}
+            keyExtractor={keyExtractor}
+            ListEmptyComponent={renderEmptyState}
+            style={styles.historyFlatList}
             contentContainerStyle={styles.historyContent}
-            nestedScrollEnabled={true}
+            showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
-          >
-            {transcriptionHistory.length === 0 ? (
-              <View style={styles.emptyState}>
-                <Text
-                  style={[styles.emptyStateText, { color: colors.textMuted }]}
-                >
-                  🎯 No transcriptions yet
-                </Text>
-                <Text
-                  style={[
-                    styles.emptyStateSubtext,
-                    { color: colors.textMuted },
-                  ]}
-                >
-                  Tap the microphone button to start recording
-                </Text>
-              </View>
-            ) : (
-              transcriptionHistory.map((item, index) => (
-                <Animated.View
-                  key={`${item.id}-${index}`}
-                  style={[
-                    styles.historyItem,
-                    {
-                      backgroundColor:
-                        index === 0 ? colors.primary + '10' : colors.background,
-                      opacity: index === 0 ? fadeAnim : 1,
-                      transform: index === 0 ? [{ translateY: slideAnim }] : [],
-                    },
-                  ]}
-                >
-                  <View style={styles.historyItemHeader}>
-                    <View style={styles.sessionBadge}>
-                      <Text
-                        style={[styles.sessionNumber, { color: colors.accent }]}
-                      >
-                        #{item.sessionNumber}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[styles.timestamp, { color: colors.textMuted }]}
-                    >
-                      {formatTime(item.timestamp)}
-                    </Text>
-                  </View>
-
-                  <Text
-                    style={[styles.historyText, { color: colors.text }]}
-                    selectable={true}
-                  >
-                    {item.text}
-                  </Text>
-
-                  {/* <View style={styles.historyItemFooter}>
-                    <Text
-                      style={[styles.wordCount, { color: colors.textMuted }]}
-                    >
-                      {item.text.split(' ').length} words
-                    </Text>
-                  </View> */}
-                </Animated.View>
-              ))
-            )}
-          </ScrollView>
+            initialNumToRender={10}
+            maxToRenderPerBatch={5}
+            windowSize={10}
+            removeClippedSubviews={true}
+            bounces={false}
+            overScrollMode="never"
+            getItemLayout={(data, index) => ({
+              length: 100,
+              offset: 100 * index,
+              index,
+            })}
+          />
         </View>
       </View>
     </View>
@@ -598,9 +680,8 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
     textAlign: 'center',
   },
-  historyScrollView: {
+  historyFlatList: {
     flex: 1,
-    maxHeight: 400, // Explicit max height for scroll container
   },
   historyContent: {
     paddingHorizontal: 20,
@@ -610,7 +691,7 @@ const styles = StyleSheet.create({
   emptyState: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 60,
+    paddingVertical: 20,
   },
   emptyStateText: {
     fontSize: 18,
