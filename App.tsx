@@ -24,6 +24,7 @@ import {
   safeVibrate,
   TranscriptionEntry,
 } from './components';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 function App() {
   const colors = useColors();
@@ -34,6 +35,7 @@ function App() {
     listeningFadeAnim,
     listeningSlideAnim,
   } = useAnimations();
+  console.log('colors', colors);
 
   const [isListening, setIsListening] = useState(false);
   const [transcriptionHistory, setTranscriptionHistory] = useState<
@@ -108,7 +110,9 @@ function App() {
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: colors.background }]}
+    >
       <StatusBar
         barStyle={
           useColorScheme() === 'dark' ? 'light-content' : 'dark-content'
@@ -145,7 +149,7 @@ function App() {
           flatListRef={flatListRef}
         />
       </View>
-    </View>
+    </SafeAreaView>
   );
 }
 

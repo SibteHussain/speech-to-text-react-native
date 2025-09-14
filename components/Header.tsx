@@ -47,7 +47,7 @@ const Header: React.FC<HeaderProps> = ({ colors, transcriptionHistory }) => {
 
 const styles = StyleSheet.create({
   header: {
-    paddingTop: 60,
+    paddingTop: 20,
     paddingBottom: 20,
     paddingHorizontal: 20,
     borderBottomLeftRadius: 24,
